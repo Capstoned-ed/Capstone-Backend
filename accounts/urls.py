@@ -5,10 +5,12 @@ from .views import (
     CurrentUserView,
     StaffDirectoryView,
     ChangePasswordView,
+    RegistrarWindowViewSet,
 )
 
 router = DefaultRouter()
 router.register(r'users', UserViewSet, basename='user')
+router.register(r'windows', RegistrarWindowViewSet, basename='window')
 
 urlpatterns = [
     path('users/me/', CurrentUserView.as_view(), name='current-user'),

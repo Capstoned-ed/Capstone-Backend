@@ -11,7 +11,7 @@ from django.utils import timezone
 from audit.services import AuditService
 from notifications.services import NotificationService
 from notifications.models import NotificationEvent
-from .models import PasswordResetOTP
+from .models import PasswordResetOTP, RegistrarWindow, Role
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,8 @@ class AccountService:
             user_kwargs['course_name'] = course_name
         if course_code is not None:
             user_kwargs['course_code'] = course_code
+        if role != Role.STAFF:
+            user_kwargs['assigned_window'] = None
 
         user = User.objects.create_user(**user_kwargs)
 
@@ -56,6 +58,9 @@ class AccountService:
                 'role': user.role,
                 'course_name': user.course_name,
                 'course_code': user.course_code,
+                'assigned_window': (
+                    str(user.assigned_window_id) if user.assigned_window_id else None
+                ),
                 'is_active': user.is_active,
                 'force_password_change': user.force_password_change
             }
@@ -95,6 +100,9 @@ class AccountService:
             'username': user.username,
             'email': user.email,
             'role': user.role,
+            'assigned_window': (
+                str(user.assigned_window_id) if user.assigned_window_id else None
+            ),
             'is_active': user.is_active,
         }
 
@@ -107,12 +115,18 @@ class AccountService:
         for attr, value in data.items():
             setattr(user, attr, value)
 
+        if user.role != Role.STAFF:
+            user.assigned_window = None
+
         user.save()
 
         new_state = {
             'username': user.username,
             'email': user.email,
             'role': user.role,
+            'assigned_window': (
+                str(user.assigned_window_id) if user.assigned_window_id else None
+            ),
             'is_active': user.is_active,
         }
 
@@ -465,3 +479,83 @@ class PasswordResetService:
         )
 
         return user
+
+
+class WindowService:
+    @staticmethod
+    @transaction.atomic
+    def create_window(actor, validated_data):
+        """
+        Creates a new Registrar service window and logs the action.
+        """
+        window = RegistrarWindow.objects.create(**validated_data)
+        AuditService.log_action(
+            actor=actor,
+            action='WINDOW_CREATED',
+            object_type='RegistrarWindow',
+            object_id=str(window.id),
+            previous_state=None,
+            new_state={
+                'name': window.name,
+                'description': window.description,
+                'assigned_courses': window.assigned_courses,
+                'is_active': window.is_active,
+            },
+        )
+        return window
+
+    @staticmethod
+    @transaction.atomic
+    def update_window(actor, window, validated_data):
+        """
+        Updates an existing Registrar service window and logs the action.
+        """
+        previous_state = {
+            'name': window.name,
+            'description': window.description,
+            'assigned_courses': list(window.assigned_courses or []),
+            'is_active': window.is_active,
+        }
+        for attr, value in validated_data.items():
+            setattr(window, attr, value)
+        window.save()
+
+        new_state = {
+            'name': window.name,
+            'description': window.description,
+            'assigned_courses': list(window.assigned_courses or []),
+            'is_active': window.is_active,
+        }
+        if previous_state != new_state:
+            AuditService.log_action(
+                actor=actor,
+                action='WINDOW_UPDATED',
+                object_type='RegistrarWindow',
+                object_id=str(window.id),
+                previous_state=previous_state,
+                new_state=new_state,
+            )
+        return window
+
+    @staticmethod
+    @transaction.atomic
+    def delete_window(actor, window):
+        """
+        Deletes a Registrar service window (SET_NULL on assigned users) and logs it.
+        """
+        win_id = str(window.id)
+        previous_state = {
+            'name': window.name,
+            'description': window.description,
+            'assigned_courses': list(window.assigned_courses or []),
+            'is_active': window.is_active,
+        }
+        window.delete()
+        AuditService.log_action(
+            actor=actor,
+            action='WINDOW_DELETED',
+            object_type='RegistrarWindow',
+            object_id=win_id,
+            previous_state=previous_state,
+            new_state=None,
+        )

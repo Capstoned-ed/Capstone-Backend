@@ -13,6 +13,41 @@ class Role(models.TextChoices):
     ADMIN = 'admin', _('Admin')
 
 
+class RegistrarWindow(models.Model):
+    """
+    Represents a physical/logical Registrar service window and the academic
+    courses assigned to it for request routing and staff provisioning.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(
+        max_length=100,
+        unique=True,
+        help_text=_('Window display name (e.g., Window 1).'),
+    )
+    description = models.TextField(
+        blank=True,
+        default='',
+        help_text=_('Optional notes or counter location details.'),
+    )
+    assigned_courses = models.JSONField(
+        default=list,
+        blank=True,
+        help_text=_('List of course codes or names assigned to this window.'),
+    )
+    is_active = models.BooleanField(
+        default=True,
+        help_text=_('Designates whether this window is currently active.'),
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['name', 'created_at']
+
+    def __str__(self):
+        return self.name
+
+
 class CustomUserManager(UserManager):
     def create_superuser(self, username, email=None, password=None, **extra_fields):
         extra_fields.setdefault('is_staff', True)
@@ -85,6 +120,14 @@ class User(AbstractUser):
         blank=True,
         default='',
         help_text=_('Name extension or suffix (e.g., Jr., Sr., III).'),
+    )
+    assigned_window = models.ForeignKey(
+        RegistrarWindow,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='assigned_staff',
+        help_text=_('Assigned Registrar service window for Staff accounts.'),
     )
 
     @property

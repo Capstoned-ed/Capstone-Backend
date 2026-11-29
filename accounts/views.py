@@ -16,14 +16,15 @@ from .serializers import (
     UserUpdateSerializer,
     SelfProfileUpdateSerializer,
     StaffDirectorySerializer,
+    RegistrarWindowSerializer,
     PasswordResetRequestSerializer,
     PasswordResetVerifySerializer,
     PasswordResetConfirmSerializer,
     ChangePasswordSerializer,
 )
 from .permissions import IsAdminRole, IsRegistrarOrAdmin
-from .models import Role
-from .services import AccountService, PasswordResetService
+from .models import Role, RegistrarWindow
+from .services import AccountService, PasswordResetService, WindowService
 
 User = get_user_model()
 
@@ -68,12 +69,12 @@ class StaffDirectoryView(APIView):
     def get(self, request, *args, **kwargs):
         role_param = request.query_params.get('role')
         if role_param:
-            qs = User.objects.filter(
+            qs = User.objects.select_related('assigned_window').filter(
                 is_active=True,
                 role__iexact=role_param
             ).order_by('last_name', 'first_name', 'username')
         else:
-            qs = User.objects.filter(
+            qs = User.objects.select_related('assigned_window').filter(
                 is_active=True,
                 role__in=[Role.STAFF, Role.REGISTRAR]
             ).order_by('role', 'last_name', 'first_name', 'username')
@@ -98,7 +99,9 @@ class UserViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated, IsAdminRole]
 
     def get_queryset(self):
-        qs = User.objects.all().order_by('-date_joined')
+        qs = User.objects.select_related('assigned_window').all().order_by(
+            '-date_joined'
+        )
         if (self.request.user.is_authenticated and
                 not self.request.user.is_superuser):
             qs = qs.filter(is_superuser=False)
@@ -325,3 +328,67 @@ class ChangePasswordView(APIView):
                 {"detail": msg},
                 status=status.HTTP_400_BAD_REQUEST
             )
+
+
+class RegistrarWindowViewSet(viewsets.ModelViewSet):
+    """
+    CRUD endpoint for Registrar service windows (/api/windows/).
+    Readable (GET) by any authenticated user for provisioning/frontdesk flows;
+    write operations (POST, PATCH, PUT, DELETE) are strictly restricted to Admin.
+    """
+    serializer_class = RegistrarWindowSerializer
+    pagination_class = None
+
+    def get_permissions(self):
+        if self.action in ['list', 'retrieve']:
+            return [IsAuthenticated()]
+        return [IsAuthenticated(), IsAdminRole()]
+
+    def get_queryset(self):
+        qs = RegistrarWindow.objects.all().order_by('name', 'created_at')
+        active_param = (
+            self.request.query_params.get('is_active')
+            or self.request.query_params.get('active')
+        )
+        if active_param is not None:
+            val = str(active_param).strip().lower()
+            if val in ('true', '1', 'yes'):
+                qs = qs.filter(is_active=True)
+            elif val in ('false', '0', 'no'):
+                qs = qs.filter(is_active=False)
+        return qs
+
+    @extend_schema(responses={201: RegistrarWindowSerializer})
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        window = WindowService.create_window(
+            actor=request.user,
+            validated_data=serializer.validated_data,
+        )
+        headers = self.get_success_headers(serializer.data)
+        return Response(
+            RegistrarWindowSerializer(window).data,
+            status=status.HTTP_201_CREATED,
+            headers=headers,
+        )
+
+    @extend_schema(responses={200: RegistrarWindowSerializer})
+    def update(self, request, *args, **kwargs):
+        partial = kwargs.pop('partial', False)
+        instance = self.get_object()
+        serializer = self.get_serializer(
+            instance, data=request.data, partial=partial
+        )
+        serializer.is_valid(raise_exception=True)
+        window = WindowService.update_window(
+            actor=request.user,
+            window=instance,
+            validated_data=serializer.validated_data,
+        )
+        return Response(RegistrarWindowSerializer(window).data)
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        WindowService.delete_window(actor=request.user, window=instance)
+        return Response(status=status.HTTP_204_NO_CONTENT)
