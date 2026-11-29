@@ -98,6 +98,7 @@ class UserSerializer(serializers.ModelSerializer):
     full_name = serializers.SerializerMethodField()
     assigned_window_name = serializers.SerializerMethodField()
     assigned_window_courses = serializers.SerializerMethodField()
+    assigned_window_detail = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -107,7 +108,7 @@ class UserSerializer(serializers.ModelSerializer):
             'full_name', 'course_name', 'course_code',
             'birth_date', 'contact_number', 'year_level',
             'assigned_window', 'assigned_window_name',
-            'assigned_window_courses',
+            'assigned_window_courses', 'assigned_window_detail',
             'is_active', 'force_password_change',
             'date_joined', 'last_login',
         ]
@@ -132,6 +133,18 @@ class UserSerializer(serializers.ModelSerializer):
     def get_assigned_window_courses(self, obj):
         win = getattr(obj, 'assigned_window', None)
         return list(win.assigned_courses or []) if win else []
+
+    def get_assigned_window_detail(self, obj):
+        win = getattr(obj, 'assigned_window', None)
+        if not win:
+            return None
+        return {
+            'id': str(win.id),
+            'name': win.name,
+            'description': win.description,
+            'assigned_courses': list(win.assigned_courses or []),
+            'is_active': win.is_active,
+        }
 
 
 class StaffDirectorySerializer(serializers.ModelSerializer):

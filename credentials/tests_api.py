@@ -3,7 +3,13 @@ from django.urls import reverse
 from rest_framework import status
 from django.contrib.auth import get_user_model
 from accounts.models import Role
-from .models import CredentialType, CredentialRequest, StudentClearance, ClearanceStatus
+from .models import (
+    CredentialType,
+    CredentialRequest,
+    RequestStatus,
+    StudentClearance,
+    ClearanceStatus,
+)
 from audit.models import AuditLog
 from decimal import Decimal
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -653,3 +659,138 @@ class PaymentAPITests(APITestCase):
             print("ERROR DATA:", res2.data)
         self.assertEqual(res2.status_code, status.HTTP_201_CREATED)
         self.assertEqual(Payment.objects.filter(request=self.req1).count(), 2)
+
+
+class StaffWindowCourseIsolationAPITest(APITestCase):
+    def setUp(self):
+        from accounts.models import RegistrarWindow
+
+        self.window_a = RegistrarWindow.objects.create(
+            name='Window A',
+            assigned_courses=['BSIT'],
+            is_active=True,
+        )
+        self.window_empty = RegistrarWindow.objects.create(
+            name='Window Empty',
+            assigned_courses=[],
+            is_active=True,
+        )
+
+        self.staff_win_a = User.objects.create_user(
+            username='staff_win_a',
+            password='pw',
+            role=Role.STAFF,
+            assigned_window=self.window_a,
+        )
+        self.staff_win_empty = User.objects.create_user(
+            username='staff_win_empty',
+            password='pw',
+            role=Role.STAFF,
+            assigned_window=self.window_empty,
+        )
+        self.staff_no_win = User.objects.create_user(
+            username='staff_no_win',
+            password='pw',
+            role=Role.STAFF,
+            assigned_window=None,
+        )
+        self.registrar = User.objects.create_user(
+            username='reg_iso', password='pw', role=Role.REGISTRAR
+        )
+        self.admin = User.objects.create_user(
+            username='admin_iso', password='pw', role=Role.ADMIN
+        )
+
+        self.stud_bsit = User.objects.create_user(
+            username='stud_bsit',
+            password='pw',
+            role=Role.STUDENT,
+            course_code='bsit',
+        )
+        self.stud_bsba = User.objects.create_user(
+            username='stud_bsba',
+            password='pw',
+            role=Role.STUDENT,
+            course_code='BSBA',
+        )
+
+        self.cred_type = CredentialType.objects.create(
+            code='TOR_ISO',
+            name='Transcript of Records',
+            price=Decimal('150.00'),
+            processing_days=5,
+        )
+
+        self.req_bsit = CredentialRequest.objects.create(
+            user=self.stud_bsit,
+            credential_type=self.cred_type,
+            status=RequestStatus.PAYMENT_VERIFIED,
+            course='bsit',
+        )
+        self.req_bsba = CredentialRequest.objects.create(
+            user=self.stud_bsba,
+            credential_type=self.cred_type,
+            status=RequestStatus.PAYMENT_VERIFIED,
+            course='BSBA',
+        )
+        self.list_url = reverse('credentialrequest-list')
+
+    def test_staff_assigned_window_a_sees_only_bsit_and_gets_403_for_bsba(self):
+        self.client.force_authenticate(user=self.staff_win_a)
+
+        # Profile payload includes assigned window info
+        me_res = self.client.get(reverse('current-user'))
+        self.assertEqual(me_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(me_res.data['assigned_window_name'], 'Window A')
+        self.assertEqual(me_res.data['assigned_window_courses'], ['BSIT'])
+        self.assertEqual(
+            me_res.data['assigned_window_detail']['name'], 'Window A'
+        )
+
+        # List returns only BSIT request (case-insensitive)
+        res_list = self.client.get(self.list_url)
+        self.assertEqual(res_list.status_code, status.HTTP_200_OK)
+        ids = [str(item['id']) for item in res_list.data]
+        self.assertIn(str(self.req_bsit.id), ids)
+        self.assertNotIn(str(self.req_bsba.id), ids)
+
+        # Can transition BSIT request
+        trans_bsit_url = reverse(
+            'credentialrequest-transition', kwargs={'pk': self.req_bsit.id}
+        )
+        res_ok = self.client.patch(
+            trans_bsit_url, {'status': 'PROCESSING'}, format='json'
+        )
+        self.assertEqual(res_ok.status_code, status.HTTP_200_OK)
+
+        # Gets 403 Forbidden when attempting to transition BSBA request
+        trans_bsba_url = reverse(
+            'credentialrequest-transition', kwargs={'pk': self.req_bsba.id}
+        )
+        res_forbidden = self.client.patch(
+            trans_bsba_url, {'status': 'PROCESSING'}, format='json'
+        )
+        self.assertEqual(res_forbidden.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertIn('outside your assigned window', str(res_forbidden.data))
+
+    def test_staff_empty_window_sees_empty_and_no_window_fallback(self):
+        self.client.force_authenticate(user=self.staff_win_empty)
+        res_empty = self.client.get(self.list_url)
+        self.assertEqual(res_empty.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res_empty.data), 0)
+
+        self.client.force_authenticate(user=self.staff_no_win)
+        res_fallback = self.client.get(self.list_url)
+        self.assertEqual(res_fallback.status_code, status.HTTP_200_OK)
+        ids = [str(item['id']) for item in res_fallback.data]
+        self.assertIn(str(self.req_bsit.id), ids)
+        self.assertIn(str(self.req_bsba.id), ids)
+
+    def test_admin_and_registrar_see_all_courses_across_windows(self):
+        for user in [self.admin, self.registrar]:
+            self.client.force_authenticate(user=user)
+            res = self.client.get(self.list_url)
+            self.assertEqual(res.status_code, status.HTTP_200_OK)
+            ids = [str(item['id']) for item in res.data]
+            self.assertIn(str(self.req_bsit.id), ids)
+            self.assertIn(str(self.req_bsba.id), ids)
