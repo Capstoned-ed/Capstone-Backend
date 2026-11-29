@@ -184,7 +184,10 @@ class TestStaffDirectoryView:
         assert 'stud_dir1' not in usernames
         # Verify strict data minimization (no PII leaked)
         first_entry = res.data[0]
-        assert set(first_entry.keys()) == {'id', 'username', 'full_name'}
+        assert set(first_entry.keys()) == {
+            'id', 'username', 'full_name', 'role',
+            'assigned_window', 'assigned_window_name',
+        }
         assert 'email' not in first_entry
         assert 'contact_number' not in first_entry
         assert 'birth_date' not in first_entry
@@ -288,3 +291,120 @@ class TestSeedAdminCommand:
 
         assert User.objects.filter(username='keep_me').exists()
         assert User.objects.filter(username='admin_preserve_test').exists()
+
+
+@pytest.mark.django_db
+class TestRegistrarWindowAPI:
+    def test_window_crud_rbac_and_staff_provisioning(self, api_client):
+        from accounts.models import RegistrarWindow
+
+        admin = User.objects.create_user(
+            username='win_admin', password='p', role=Role.ADMIN
+        )
+        registrar = User.objects.create_user(
+            username='win_reg', password='p', role=Role.REGISTRAR
+        )
+        staff = User.objects.create_user(
+            username='win_staff', password='p', role=Role.STAFF
+        )
+        student = User.objects.create_user(
+            username='win_stud', password='p', role=Role.STUDENT
+        )
+
+        list_url = reverse('window-list')
+
+        # Unauthenticated blocked
+        assert api_client.get(list_url).status_code == status.HTTP_401_UNAUTHORIZED
+
+        # Non-admin cannot create/update/delete windows
+        for non_admin in [student, staff, registrar]:
+            api_client.force_authenticate(user=non_admin)
+            assert api_client.get(list_url).status_code == status.HTTP_200_OK
+            res_post = api_client.post(
+                list_url,
+                {'name': 'Window X', 'assigned_courses': ['BSIT']},
+                format='json',
+            )
+            assert res_post.status_code == status.HTTP_403_FORBIDDEN
+
+        # Admin can create, update, filter, and delete windows
+        api_client.force_authenticate(user=admin)
+        res_create = api_client.post(
+            list_url,
+            {
+                'name': 'Window 1',
+                'description': 'CITC & CEA counter',
+                'assigned_courses': ['BSIT', 'BSCS', 'BSIT'],
+                'is_active': True,
+            },
+            format='json',
+        )
+        assert res_create.status_code == status.HTTP_201_CREATED
+        assert res_create.data['name'] == 'Window 1'
+        assert res_create.data['assigned_courses'] == ['BSIT', 'BSCS']
+        win_id = res_create.data['id']
+
+        detail_url = reverse('window-detail', kwargs={'pk': win_id})
+        res_patch = api_client.patch(
+            detail_url,
+            {'assigned_courses': ['BSIT', 'BSCE'], 'is_active': False},
+            format='json',
+        )
+        assert res_patch.status_code == status.HTTP_200_OK
+        assert res_patch.data['is_active'] is False
+        assert res_patch.data['assigned_courses'] == ['BSIT', 'BSCE']
+
+        # Filter by ?is_active=true
+        res_active = api_client.get(f"{list_url}?is_active=true")
+        assert res_active.status_code == status.HTTP_200_OK
+        assert len(res_active.data) == 0
+
+        # Reactivate for provisioning test
+        api_client.patch(detail_url, {'is_active': True}, format='json')
+
+        # Provisioning STAFF user with assigned_window
+        user_list_url = reverse('user-list')
+        res_staff_user = api_client.post(
+            user_list_url,
+            {
+                'username': 'staff_win_1',
+                'email': 'staff_win_1@ustp.edu.ph',
+                'role': Role.STAFF,
+                'assigned_window': win_id,
+            },
+            format='json',
+        )
+        assert res_staff_user.status_code == status.HTTP_201_CREATED
+        assert str(res_staff_user.data['assigned_window']) == str(win_id)
+        assert res_staff_user.data['assigned_window_name'] == 'Window 1'
+
+        # Provisioning REGISTRAR user ignores assigned_window
+        res_reg_user = api_client.post(
+            user_list_url,
+            {
+                'username': 'reg_win_1',
+                'email': 'reg_win_1@ustp.edu.ph',
+                'role': Role.REGISTRAR,
+                'assigned_window': win_id,
+            },
+            format='json',
+        )
+        assert res_reg_user.status_code == status.HTTP_201_CREATED
+        assert res_reg_user.data['assigned_window'] is None
+
+        # Changing STAFF user role to REGISTRAR clears assigned_window
+        staff_detail_url = reverse(
+            'user-detail', kwargs={'pk': res_staff_user.data['id']}
+        )
+        res_role_change = api_client.patch(
+            staff_detail_url,
+            {'role': Role.REGISTRAR, 'assigned_window': win_id},
+            format='json',
+        )
+        assert res_role_change.status_code == status.HTTP_200_OK
+        assert res_role_change.data['assigned_window'] is None
+
+        # Admin can delete window
+        res_del = api_client.delete(detail_url)
+        assert res_del.status_code == status.HTTP_204_NO_CONTENT
+        assert not RegistrarWindow.objects.filter(pk=win_id).exists()
