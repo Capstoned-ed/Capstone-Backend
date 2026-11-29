@@ -394,6 +394,82 @@ class CredentialRequestService:
         return cls.STATUS_MAP.get(clean_key, clean_key)
 
     @staticmethod
+    def filter_queryset_for_staff_window(qs, user):
+        """
+        Scopes a CredentialRequest queryset to the courses configured on the
+        STAFF user's active assigned RegistrarWindow.
+        - Non-STAFF users: unrestricted.
+        - STAFF with no assigned window: safe fallback (unrestricted by window).
+        - STAFF with active window and empty assigned_courses: returns qs.none().
+        - STAFF with active window and courses: case-insensitive match on
+          request.course, user.course_code, or user.course_name.
+        """
+        if not user or not getattr(user, 'is_authenticated', False):
+            return qs
+        if getattr(user, 'role', None) != Role.STAFF:
+            return qs
+
+        window = getattr(user, 'assigned_window', None)
+        if window is None or not getattr(window, 'is_active', True):
+            return qs
+
+        courses = [
+            str(c).strip()
+            for c in (getattr(window, 'assigned_courses', None) or [])
+            if str(c).strip()
+        ]
+        if not courses:
+            return qs.none()
+
+        course_q = models.Q()
+        for course in courses:
+            course_q |= (
+                models.Q(course__iexact=course)
+                | models.Q(user__course_code__iexact=course)
+                | models.Q(user__course_name__iexact=course)
+            )
+        return qs.filter(course_q)
+
+    @staticmethod
+    def is_request_in_staff_window(user, credential_request):
+        """
+        Returns True if the STAFF user is allowed to access/mutate the given
+        CredentialRequest based on their assigned RegistrarWindow courses.
+        """
+        if not user or not getattr(user, 'is_authenticated', False):
+            return True
+        if getattr(user, 'role', None) != Role.STAFF:
+            return True
+
+        window = getattr(user, 'assigned_window', None)
+        if window is None or not getattr(window, 'is_active', True):
+            return True
+
+        courses = [
+            str(c).strip().lower()
+            for c in (getattr(window, 'assigned_courses', None) or [])
+            if str(c).strip()
+        ]
+        if not courses:
+            return False
+
+        req_course = str(
+            getattr(credential_request, 'course', '') or ''
+        ).strip().lower()
+        req_user = getattr(credential_request, 'user', None)
+        user_code = str(
+            getattr(req_user, 'course_code', '') or ''
+        ).strip().lower()
+        user_name = str(
+            getattr(req_user, 'course_name', '') or ''
+        ).strip().lower()
+        return any(
+            val in courses
+            for val in (req_course, user_code, user_name)
+            if val
+        )
+
+    @staticmethod
     @transaction.atomic
     def transition_request(
         actor, credential_request, new_status, remarks="",
@@ -402,8 +478,17 @@ class CredentialRequestService:
         credential_request = (
             CredentialRequest.objects
             .select_for_update()
+            .select_related('user')
             .get(pk=credential_request.pk)
         )
+        if actor and getattr(actor, 'role', None) == Role.STAFF:
+            if not CredentialRequestService.is_request_in_staff_window(
+                actor, credential_request
+            ):
+                raise PermissionDenied(
+                    "This request belongs to a course outside your assigned "
+                    "window."
+                )
         current_status = credential_request.status
 
         # Normalize status to canonical RequestStatus enum

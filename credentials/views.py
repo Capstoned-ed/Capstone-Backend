@@ -208,13 +208,16 @@ class CredentialRequestViewSet(viewsets.ModelViewSet):
             return qs.filter(user=user)
 
         if user.is_authenticated and user.role == Role.STAFF:
-            return qs.filter(
+            qs = qs.filter(
                 status__in=[
                     RequestStatus.PAYMENT_VERIFIED,
                     RequestStatus.PROCESSING,
                     RequestStatus.READY_FOR_RELEASE,
                     RequestStatus.RELEASED,
                 ]
+            )
+            return CredentialRequestService.filter_queryset_for_staff_window(
+                qs, user
             )
 
         return qs
@@ -259,6 +262,13 @@ class CredentialRequestViewSet(viewsets.ModelViewSet):
                 from rest_framework.exceptions import (
                     PermissionDenied as DFPendingDenied
                 )
+                if not CredentialRequestService.is_request_in_staff_window(
+                    self.request.user, raw_obj
+                ):
+                    raise DFPendingDenied(
+                        "This request belongs to a course outside your assigned "
+                        "window."
+                    )
                 raise DFPendingDenied(
                     "Staff cannot access or process unverified requests."
                 )
