@@ -1,4 +1,10 @@
+import logging
+from datetime import timedelta
+from zoneinfo import ZoneInfo
+
+from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.mail import send_mail
 from django.db import transaction, models
 from audit.services import AuditService
 from notifications.services import NotificationService
@@ -18,6 +24,7 @@ from rest_framework.exceptions import ValidationError, PermissionDenied
 from django.utils import timezone
 from accounts.models import Role
 
+logger = logging.getLogger(__name__)
 User = get_user_model()
 
 
@@ -1130,6 +1137,145 @@ class CredentialRequestService:
             )
 
         return credential_request
+
+    @staticmethod
+    def add_operating_days(start_date, operating_days=2):
+        """
+        Advances `start_date` by `operating_days` weekdays (Mon-Fri), skipping
+        Saturday (5) and Sunday (6).
+        """
+        current = start_date
+        remaining = int(operating_days)
+        while remaining > 0:
+            current = current + timedelta(days=1)
+            if current.weekday() < 5:
+                remaining -= 1
+        return current
+
+    @staticmethod
+    def send_due_release_reminders(
+        reference_date=None, dry_run=False, actor=None
+    ):
+        """
+        Sends "2 Days Before Release" email reminders in Asia/Manila timezone
+        for active requests whose release_date is within 2 operating days and
+        have not yet had a reminder sent.
+        """
+        manila_tz = ZoneInfo('Asia/Manila')
+        if reference_date is None:
+            today_manila = timezone.now().astimezone(manila_tz).date()
+        else:
+            today_manila = reference_date
+
+        target_date = CredentialRequestService.add_operating_days(
+            today_manila, operating_days=2
+        )
+
+        excluded_statuses = [
+            RequestStatus.RELEASED,
+            RequestStatus.REJECTED,
+            RequestStatus.CANCELLED,
+        ]
+        due_requests = (
+            CredentialRequest.objects
+            .select_related('user', 'credential_type', 'assigned_staff')
+            .filter(
+                release_reminder_sent=False,
+                release_date__isnull=False,
+                release_date__gte=today_manila,
+                release_date__lte=target_date,
+            )
+            .exclude(status__in=excluded_statuses)
+            .order_by('release_date', 'created_at')
+        )
+
+        checked_count = due_requests.count()
+        sent_count = 0
+        from_email = getattr(
+            settings,
+            'DEFAULT_FROM_EMAIL',
+            'RegQuest - Office of the Registrar <noreply@regquest.local>',
+        )
+
+        for req in due_requests:
+            recipient = (getattr(req.user, 'email', '') or '').strip()
+            if not recipient:
+                continue
+
+            student_name = (
+                f"{getattr(req.user, 'first_name', '')} "
+                f"{getattr(req.user, 'last_name', '')}"
+            ).strip() or getattr(req.user, 'username', 'Student')
+            cred_name = (
+                getattr(req.credential_type, 'name', '') or 'Credential'
+            )
+            release_str = req.release_date.strftime('%B %d, %Y')
+            subject = (
+                f"[RegQuest] Upcoming Document Release Reminder - "
+                f"{req.tracking_number}"
+            )
+            body = (
+                f"Dear {student_name},\n\n"
+                f"This is a friendly reminder that your requested document is "
+                f"scheduled for release in 2 operating days or less.\n\n"
+                f"Reference ID: {req.tracking_number}\n"
+                f"Credential Type: {cred_name}\n"
+                f"Expected Release Date: {release_str}\n\n"
+                f"Claiming Instructions:\n"
+                f"- Please visit the Office of the University Registrar on or "
+                f"after your release date during office hours (Mon-Fri).\n"
+                f"- Bring a valid student or government-issued ID and your "
+                f"Reference ID ({req.tracking_number}).\n\n"
+                f"Thank you,\n"
+                f"Office of the University Registrar - RegQuest"
+            )
+
+            if dry_run:
+                sent_count += 1
+                continue
+
+            try:
+                send_mail(
+                    subject=subject,
+                    message=body,
+                    from_email=from_email,
+                    recipient_list=[recipient],
+                    fail_silently=False,
+                )
+                req.release_reminder_sent = True
+                req.release_reminder_sent_at = timezone.now()
+                req.save(
+                    update_fields=[
+                        'release_reminder_sent',
+                        'release_reminder_sent_at',
+                    ]
+                )
+                AuditService.log_action(
+                    actor=actor or req.user,
+                    action='RELEASE_REMINDER_SENT',
+                    object_type='CredentialRequest',
+                    object_id=req.id,
+                    previous_state={'release_reminder_sent': False},
+                    new_state={
+                        'release_reminder_sent': True,
+                        'release_date': req.release_date.isoformat(),
+                    },
+                )
+                sent_count += 1
+            except Exception as exc:
+                logger.warning(
+                    "Failed to send release reminder for %s (%s): %s",
+                    req.tracking_number,
+                    recipient,
+                    exc,
+                )
+
+        return {
+            'sent_count': sent_count,
+            'checked_count': checked_count,
+            'target_date': target_date.isoformat(),
+            'dry_run': bool(dry_run),
+        }
 
 
 class RequirementDocumentService:
