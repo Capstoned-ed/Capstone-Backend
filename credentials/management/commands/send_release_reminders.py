@@ -46,4 +46,3 @@ class Command(BaseCommand):
                 f"(target release date <= {result['target_date']})."
             )
         )
-
