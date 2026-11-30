@@ -73,15 +73,15 @@ class CredentialTypeViewSet(viewsets.ModelViewSet):
         qs = super().get_queryset()
         user = self.request.user
 
-        include_inactive = (
-            self.request.query_params.get('include_inactive') == 'true' or
-            self.request.query_params.get('all') == 'true'
-        )
         is_admin_or_reg = (
             user.is_authenticated and
             user.role in [Role.ADMIN, Role.REGISTRAR]
         )
-        if not include_inactive and not is_admin_or_reg:
+        if not is_admin_or_reg:
+            return qs.filter(is_active=True)
+
+        include_inactive_param = self.request.query_params.get('include_inactive')
+        if include_inactive_param == 'false':
             return qs.filter(is_active=True)
 
         return qs
