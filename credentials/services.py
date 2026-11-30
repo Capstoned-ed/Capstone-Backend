@@ -1352,16 +1352,11 @@ class CredentialRequestService:
         else:
             expected_requests = baseline_by_weekday.get(target_weekday, 28)
 
-        # Compute daily processing capacity over recent 30 days
-        cutoff = timezone.now() - timedelta(days=30)
-        processed_qs = CredentialRequest.objects.filter(
-            status__in=[RequestStatus.READY_FOR_RELEASE, RequestStatus.RELEASED],
-            updated_at__gte=cutoff,
-        )
-        processed_qs = CredentialRequestService.filter_queryset_for_staff_window(
-            processed_qs, user
-        )
+        # Align daily processing capacity with the 5-Day Operating Outlook
+        # Light-Workload upper bound (40 requests/day).
+        from accounts.models import RegistrarWindow
 
+        office_daily_capacity = 40
         has_empty_staff_window = (
             user is not None
             and getattr(user, 'role', None) == Role.STAFF
@@ -1375,23 +1370,24 @@ class CredentialRequestService:
         )
 
         if has_empty_staff_window:
-            expected_processed = 0
+            daily_capacity = 0
+        elif (
+            user is not None
+            and getattr(user, 'role', None) == Role.STAFF
+            and getattr(user, 'assigned_window', None) is not None
+            and getattr(user.assigned_window, 'is_active', True)
+        ):
+            active_window_count = max(
+                1, RegistrarWindow.objects.filter(is_active=True).count()
+            )
+            daily_capacity = max(
+                1, round(office_daily_capacity / active_window_count)
+            )
         else:
-            day_counts = {}
-            for ts in processed_qs.values_list('updated_at', flat=True):
-                if ts is None:
-                    continue
-                local_day = ts.astimezone(manila_tz).date()
-                day_counts[local_day] = day_counts.get(local_day, 0) + 1
+            daily_capacity = office_daily_capacity
 
-            if day_counts:
-                expected_processed = max(
-                    1, round(sum(day_counts.values()) / len(day_counts))
-                )
-            else:
-                expected_processed = 12
-
-        projected_unfinished = max(0, expected_requests - expected_processed)
+        expected_processed = min(expected_requests, daily_capacity)
+        projected_unfinished = max(0, expected_requests - daily_capacity)
         if expected_requests <= 40:
             workload_classification = 'Light'
         elif expected_requests <= 70:
@@ -1402,6 +1398,7 @@ class CredentialRequestService:
         return {
             'expected_requests': expected_requests,
             'expected_processed': expected_processed,
+            'daily_capacity': daily_capacity,
             'projected_unfinished': projected_unfinished,
             'is_over_capacity': projected_unfinished > 0,
             'is_fallback': not is_live,
