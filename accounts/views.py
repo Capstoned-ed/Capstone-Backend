@@ -108,6 +108,13 @@ class UserViewSet(viewsets.ModelViewSet):
         role = self.request.query_params.get('role')
         if role:
             qs = qs.filter(role__iexact=role)
+        is_active_param = self.request.query_params.get('is_active')
+        if is_active_param is not None:
+            val = str(is_active_param).strip().lower()
+            if val in ('true', '1', 'yes'):
+                qs = qs.filter(is_active=True)
+            elif val in ('false', '0', 'no'):
+                qs = qs.filter(is_active=False)
         return qs
 
     def get_serializer_class(self):
