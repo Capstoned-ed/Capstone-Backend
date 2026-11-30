@@ -1286,6 +1286,130 @@ class CredentialRequestService:
             'dry_run': bool(dry_run),
         }
 
+    @staticmethod
+    def compute_daily_capacity_metrics(
+        user, forecast_res=None, reference_date=None
+    ):
+        """
+        Computes daily expected_requests, expected_processed (historical
+        throughput scoped to Staff window when applicable), projected_unfinished,
+        and is_over_capacity in Asia/Manila timezone.
+        """
+        manila_tz = ZoneInfo('Asia/Manila')
+        today_manila = (
+            reference_date
+            if reference_date is not None
+            else timezone.now().astimezone(manila_tz).date()
+        )
+        if today_manila.weekday() >= 5:
+            target_date = CredentialRequestService.add_operating_days(
+                today_manila, operating_days=1
+            )
+        else:
+            target_date = today_manila
+
+        target_weekday = target_date.strftime('%A')
+        baseline_by_weekday = {
+            'Monday': 35,
+            'Tuesday': 28,
+            'Wednesday': 24,
+            'Thursday': 23,
+            'Friday': 23,
+        }
+
+        forecast_list = (
+            forecast_res.get('forecast')
+            if isinstance(forecast_res, dict)
+            else None
+        )
+        is_live = bool(
+            isinstance(forecast_res, dict)
+            and forecast_res.get('status') == 'success'
+            and isinstance(forecast_list, list)
+            and len(forecast_list) > 0
+        )
+
+        if is_live:
+            target_iso = target_date.isoformat()
+            matched = (
+                next(
+                    (it for it in forecast_list if it.get('date') == target_iso),
+                    None,
+                )
+                or next(
+                    (
+                        it
+                        for it in forecast_list
+                        if it.get('weekday') == target_weekday
+                    ),
+                    None,
+                )
+                or forecast_list[0]
+            )
+            expected_requests = int(
+                round(float(matched.get('predicted_requests') or 0))
+            )
+        else:
+            expected_requests = baseline_by_weekday.get(target_weekday, 28)
+
+        # Compute daily processing capacity over recent 30 days
+        cutoff = timezone.now() - timedelta(days=30)
+        processed_qs = CredentialRequest.objects.filter(
+            status__in=[RequestStatus.READY_FOR_RELEASE, RequestStatus.RELEASED],
+            updated_at__gte=cutoff,
+        )
+        processed_qs = CredentialRequestService.filter_queryset_for_staff_window(
+            processed_qs, user
+        )
+
+        has_empty_staff_window = (
+            user is not None
+            and getattr(user, 'role', None) == Role.STAFF
+            and getattr(user, 'assigned_window', None) is not None
+            and getattr(user.assigned_window, 'is_active', True)
+            and not [
+                str(c).strip()
+                for c in (user.assigned_window.assigned_courses or [])
+                if str(c).strip()
+            ]
+        )
+
+        if has_empty_staff_window:
+            expected_processed = 0
+        else:
+            day_counts = {}
+            for ts in processed_qs.values_list('updated_at', flat=True):
+                if ts is None:
+                    continue
+                local_day = ts.astimezone(manila_tz).date()
+                day_counts[local_day] = day_counts.get(local_day, 0) + 1
+
+            if day_counts:
+                expected_processed = max(
+                    1, round(sum(day_counts.values()) / len(day_counts))
+                )
+            else:
+                expected_processed = 12
+
+        projected_unfinished = max(0, expected_requests - expected_processed)
+        if expected_requests <= 40:
+            workload_classification = 'Light'
+        elif expected_requests <= 70:
+            workload_classification = 'Moderate'
+        else:
+            workload_classification = 'Heavy'
+
+        return {
+            'expected_requests': expected_requests,
+            'expected_processed': expected_processed,
+            'projected_unfinished': projected_unfinished,
+            'is_over_capacity': projected_unfinished > 0,
+            'is_fallback': not is_live,
+            'workload_classification': workload_classification,
+            'target_date': target_date.isoformat(),
+            'target_weekday': target_weekday,
+        }
+
 
 class RequirementDocumentService:
     @staticmethod
