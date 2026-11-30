@@ -210,6 +210,15 @@ class CredentialRequestService:
     @staticmethod
     @transaction.atomic
     def create_request(actor, validated_data):
+        credential_type = validated_data.get('credential_type')
+        if credential_type and not credential_type.is_active:
+            raise ValidationError({
+                'credential_type': (
+                    f"Credential type '{credential_type.name}' is currently "
+                    f"inactive and cannot be requested."
+                )
+            })
+
         clearance = (
             StudentClearance.objects
             .select_for_update()

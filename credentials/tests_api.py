@@ -921,3 +921,113 @@ class ReleaseReminderTests(APITestCase):
         self.assertEqual(res_ok.data['checked_count'], 1)
         self.assertEqual(res_ok.data['sent_count'], 1)
         self.assertEqual(len(mail.outbox), 1)
+
+
+class CredentialTypeRBACAndFilteringTests(APITestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username='ct_admin', email='ct_admin@test.com',
+            password='pw', role=Role.ADMIN
+        )
+        self.registrar = User.objects.create_user(
+            username='ct_reg', email='ct_reg@test.com',
+            password='pw', role=Role.REGISTRAR
+        )
+        self.student = User.objects.create_user(
+            username='ct_stud', email='ct_stud@test.com',
+            password='pw', role=Role.STUDENT
+        )
+        self.active_ct = CredentialType.objects.create(
+            code='CT_ACT',
+            name='Active Credential',
+            price=Decimal('100.00'),
+            processing_days=3,
+            is_active=True,
+        )
+        self.inactive_ct = CredentialType.objects.create(
+            code='CT_INACT',
+            name='Inactive Credential',
+            price=Decimal('200.00'),
+            processing_days=5,
+            is_active=False,
+        )
+        self.list_url = reverse('credentialtype-list')
+
+    def test_admin_and_registrar_can_crud_deactivate_and_reactivate(self):
+        for idx, actor in enumerate([self.admin, self.registrar]):
+            self.client.force_authenticate(user=actor)
+            code = f'CT_NEW_{idx}'
+            res_create = self.client.post(
+                self.list_url,
+                {
+                    'code': code,
+                    'name': f'New Credential {idx}',
+                    'price': '75.00',
+                    'processing_days': 4,
+                    'is_active': True,
+                },
+                format='json',
+            )
+            self.assertEqual(res_create.status_code, status.HTTP_201_CREATED)
+            ct_id = res_create.data['id']
+            detail_url = reverse('credentialtype-detail', kwargs={'pk': ct_id})
+
+            # Edit
+            res_patch = self.client.patch(
+                detail_url, {'price': '90.00'}, format='json'
+            )
+            self.assertEqual(res_patch.status_code, status.HTTP_200_OK)
+            self.assertEqual(res_patch.data['price'], '90.00')
+
+            # Soft-deactivate via DELETE
+            res_del = self.client.delete(detail_url)
+            self.assertEqual(res_del.status_code, status.HTTP_204_NO_CONTENT)
+            ct_obj = CredentialType.objects.get(pk=ct_id)
+            self.assertFalse(ct_obj.is_active)
+
+            # Reactivate via PATCH
+            res_react = self.client.patch(
+                detail_url, {'is_active': True}, format='json'
+            )
+            self.assertEqual(res_react.status_code, status.HTTP_200_OK)
+            ct_obj.refresh_from_db()
+            self.assertTrue(ct_obj.is_active)
+
+    def test_student_sees_only_active_and_cannot_request_inactive(self):
+        # Historical request referencing inactive credential remains readable
+        hist_req = CredentialRequest.objects.create(
+            user=self.student,
+            credential_type=self.inactive_ct,
+            status=RequestStatus.RELEASED,
+        )
+        StudentClearance.objects.create(
+            user=self.student,
+            file=SimpleUploadedFile(
+                'clear.pdf', b'%PDF-1.4\n%content', content_type='application/pdf'
+            ),
+            status=ClearanceStatus.APPROVED,
+        )
+
+        self.client.force_authenticate(user=self.student)
+
+        # Even with ?include_inactive=true, student only receives active types
+        res_list = self.client.get(f"{self.list_url}?include_inactive=true")
+        self.assertEqual(res_list.status_code, status.HTTP_200_OK)
+        codes = [item['code'] for item in res_list.data]
+        self.assertIn('CT_ACT', codes)
+        self.assertNotIn('CT_INACT', codes)
+
+        # Submitting request for inactive credential type returns 400
+        res_req = self.client.post(
+            reverse('credentialrequest-list'),
+            {'credential_type': self.inactive_ct.id},
+            format='json',
+        )
+        self.assertEqual(res_req.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Historical request remains readable
+        res_hist = self.client.get(
+            reverse('credentialrequest-detail', kwargs={'pk': hist_req.id})
+        )
+        self.assertEqual(res_hist.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_hist.data['credential_code'], 'CT_INACT')
