@@ -261,6 +261,15 @@ class CredentialRequest(models.Model):
         blank=True,
         help_text="Frozen expected/actual date of document release."
     )
+    release_reminder_sent = models.BooleanField(
+        default=False,
+        help_text="Indicates whether the 2-day pre-release email reminder was sent."
+    )
+    release_reminder_sent_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Timestamp when the 2-day pre-release email reminder was sent."
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

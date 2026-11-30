@@ -794,3 +794,130 @@ class StaffWindowCourseIsolationAPITest(APITestCase):
             ids = [str(item['id']) for item in res.data]
             self.assertIn(str(self.req_bsit.id), ids)
             self.assertIn(str(self.req_bsba.id), ids)
+
+
+class ReleaseReminderTests(APITestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            username='rem_admin', email='rem_admin@test.com',
+            password='pw', role=Role.ADMIN
+        )
+        self.staff = User.objects.create_user(
+            username='rem_staff', email='rem_staff@test.com',
+            password='pw', role=Role.STAFF
+        )
+        self.student = User.objects.create_user(
+            username='rem_student', email='student.rem@ustp.edu.ph',
+            password='pw', role=Role.STUDENT,
+            first_name='Juan', last_name='Dela Cruz',
+        )
+        self.cred_type = CredentialType.objects.create(
+            code='TOR_REM',
+            name='Transcript of Records',
+            price=Decimal('150.00'),
+            processing_days=5,
+        )
+
+    def test_operating_days_skips_weekends(self):
+        from datetime import date
+        from credentials.services import CredentialRequestService
+
+        # Thursday -> Monday
+        self.assertEqual(
+            CredentialRequestService.add_operating_days(date(2026, 12, 3), 2),
+            date(2026, 12, 7),
+        )
+        # Friday -> Tuesday
+        self.assertEqual(
+            CredentialRequestService.add_operating_days(date(2026, 12, 4), 2),
+            date(2026, 12, 8),
+        )
+        # Monday -> Wednesday
+        self.assertEqual(
+            CredentialRequestService.add_operating_days(date(2026, 12, 7), 2),
+            date(2026, 12, 9),
+        )
+
+    def test_reminder_command_sends_once_and_ignores_terminal_statuses(self):
+        from datetime import date
+        from django.core import mail
+        from django.core.management import call_command
+
+        # Thursday 2026-12-03 -> target Monday 2026-12-07
+        due_req = CredentialRequest.objects.create(
+            user=self.student,
+            credential_type=self.cred_type,
+            status=RequestStatus.PROCESSING,
+            release_date=date(2026, 12, 7),
+        )
+        released_req = CredentialRequest.objects.create(
+            user=self.student,
+            credential_type=self.cred_type,
+            status=RequestStatus.RELEASED,
+            release_date=date(2026, 12, 7),
+        )
+        cancelled_req = CredentialRequest.objects.create(
+            user=self.student,
+            credential_type=self.cred_type,
+            status=RequestStatus.CANCELLED,
+            release_date=date(2026, 12, 7),
+        )
+        far_req = CredentialRequest.objects.create(
+            user=self.student,
+            credential_type=self.cred_type,
+            status=RequestStatus.PROCESSING,
+            release_date=date(2026, 12, 10),
+        )
+
+        # Dry-run does not send or mutate
+        call_command('send_release_reminders', date='2026-12-03', dry_run=True)
+        self.assertEqual(len(mail.outbox), 0)
+        due_req.refresh_from_db()
+        self.assertFalse(due_req.release_reminder_sent)
+
+        # Real run sends exactly 1 email for due_req
+        call_command('send_release_reminders', date='2026-12-03')
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn(due_req.tracking_number, mail.outbox[0].subject)
+        self.assertIn(due_req.tracking_number, mail.outbox[0].body)
+        self.assertIn('Transcript of Records', mail.outbox[0].body)
+        self.assertIn('December 07, 2026', mail.outbox[0].body)
+
+        due_req.refresh_from_db()
+        self.assertTrue(due_req.release_reminder_sent)
+        self.assertIsNotNone(due_req.release_reminder_sent_at)
+
+        released_req.refresh_from_db()
+        cancelled_req.refresh_from_db()
+        far_req.refresh_from_db()
+        self.assertFalse(released_req.release_reminder_sent)
+        self.assertFalse(cancelled_req.release_reminder_sent)
+        self.assertFalse(far_req.release_reminder_sent)
+
+        # Idempotency: second run sends 0 additional emails
+        call_command('send_release_reminders', date='2026-12-03')
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_admin_send_release_reminders_endpoint_rbac_and_response(self):
+        from datetime import date
+        from django.core import mail
+
+        CredentialRequest.objects.create(
+            user=self.student,
+            credential_type=self.cred_type,
+            status=RequestStatus.READY_FOR_RELEASE,
+            release_date=date(2026, 12, 7),
+        )
+        url = reverse('credentialrequest-send-release-reminders')
+
+        for non_admin in [self.student, self.staff]:
+            self.client.force_authenticate(user=non_admin)
+            res_forb = self.client.post(url, {'date': '2026-12-03'}, format='json')
+            self.assertEqual(res_forb.status_code, status.HTTP_403_FORBIDDEN)
+
+        self.client.force_authenticate(user=self.admin)
+        res_ok = self.client.post(url, {'date': '2026-12-03'}, format='json')
+        self.assertEqual(res_ok.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_ok.data['checked_count'], 1)
+        self.assertEqual(res_ok.data['sent_count'], 1)
+        self.assertEqual(len(mail.outbox), 1)

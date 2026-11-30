@@ -11,6 +11,7 @@ from django.db import models
 from django.http import FileResponse
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema
+from accounts.permissions import IsAdminRole
 from audit.services import AuditService
 
 from .models import (
@@ -584,6 +585,37 @@ class CredentialRequestViewSet(viewsets.ModelViewSet):
             ).data,
             status=status.HTTP_200_OK
         )
+
+    @extend_schema(responses={200: dict})
+    @action(
+        detail=False,
+        methods=['post'],
+        url_path='send-release-reminders',
+        permission_classes=[IsAuthenticated, IsAdminRole],
+    )
+    def send_release_reminders(self, request):
+        from datetime import datetime
+
+        raw_date = request.data.get('date')
+        ref_date = None
+        if raw_date:
+            try:
+                ref_date = datetime.strptime(
+                    str(raw_date).strip(), '%Y-%m-%d'
+                ).date()
+            except ValueError:
+                return Response(
+                    {"detail": "Invalid date format. Expected YYYY-MM-DD."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        dry_run = bool(request.data.get('dry_run', False))
+        result = CredentialRequestService.send_due_release_reminders(
+            reference_date=ref_date,
+            dry_run=dry_run,
+            actor=request.user,
+        )
+        return Response(result, status=status.HTTP_200_OK)
 
 
 class RequirementDocumentViewSet(viewsets.ModelViewSet):
