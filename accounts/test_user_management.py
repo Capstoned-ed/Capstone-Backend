@@ -408,3 +408,61 @@ class TestRegistrarWindowAPI:
         res_del = api_client.delete(detail_url)
         assert res_del.status_code == status.HTTP_204_NO_CONTENT
         assert not RegistrarWindow.objects.filter(pk=win_id).exists()
+
+    def test_inactive_user_filtering_reactivation_and_name_update(self, api_client):
+        admin = User.objects.create_user(
+            username='act_admin', password='p', role=Role.ADMIN
+        )
+        staff_user = User.objects.create_user(
+            username='test_staff_acc',
+            email='test_staff@ustp.edu.ph',
+            password='p',
+            role=Role.STAFF,
+            first_name='Test',
+            last_name='Account',
+            is_active=False,
+        )
+
+        api_client.force_authenticate(user=admin)
+
+        # Staff directory excludes inactive accounts
+        dir_res = api_client.get(reverse('staff-directory'))
+        assert dir_res.status_code == status.HTTP_200_OK
+        assert 'test_staff_acc' not in [u['username'] for u in dir_res.data]
+
+        # /api/users/ returns all with is_active and supports ?is_active= filter
+        list_url = reverse('user-list')
+        all_res = api_client.get(list_url)
+        assert all_res.status_code == status.HTTP_200_OK
+        all_items = (
+            all_res.data.get('results', [])
+            if isinstance(all_res.data, dict)
+            else all_res.data
+        )
+        matched = [u for u in all_items if u['username'] == 'test_staff_acc']
+        assert len(matched) == 1
+        assert matched[0]['is_active'] is False
+
+        active_res = api_client.get(f"{list_url}?is_active=true")
+        active_items = (
+            active_res.data.get('results', [])
+            if isinstance(active_res.data, dict)
+            else active_res.data
+        )
+        assert 'test_staff_acc' not in [u['username'] for u in active_items]
+
+        # PATCH allows updating first_name, last_name, and reactivating
+        detail_url = reverse('user-detail', kwargs={'pk': staff_user.id})
+        patch_res = api_client.patch(
+            detail_url,
+            {'first_name': 'Maria', 'last_name': 'Santos', 'is_active': True},
+            format='json',
+        )
+        assert patch_res.status_code == status.HTTP_200_OK
+        assert patch_res.data['first_name'] == 'Maria'
+        assert patch_res.data['last_name'] == 'Santos'
+        assert patch_res.data['is_active'] is True
+
+        # Now appears in staff directory
+        dir_res2 = api_client.get(reverse('staff-directory'))
+        assert 'test_staff_acc' in [u['username'] for u in dir_res2.data]
