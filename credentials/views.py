@@ -937,7 +937,9 @@ class AdminDailyForecastView(APIView):
         res = MLClient.forecast_daily_demand(
             start_date=start_date, operating_days=op_days
         )
-        if isinstance(res, dict) and 'next_operating_day' not in res:
+        if not isinstance(res, dict):
+            res = {}
+        if 'next_operating_day' not in res:
             try:
                 from datetime import datetime
                 s_dt = datetime.strptime(start_date, '%Y-%m-%d')
@@ -945,6 +947,10 @@ class AdminDailyForecastView(APIView):
                 res['next_operating_date'] = start_date
             except Exception:
                 pass
+        capacity_metrics = CredentialRequestService.compute_daily_capacity_metrics(
+            request.user, forecast_res=res
+        )
+        res.update(capacity_metrics)
         return Response(res, status=status.HTTP_200_OK)
 
     def post(self, request):
@@ -967,7 +973,9 @@ class AdminDailyForecastView(APIView):
         res = MLClient.forecast_daily_demand(
             start_date=start_date, operating_days=op_days
         )
-        if isinstance(res, dict) and 'next_operating_day' not in res:
+        if not isinstance(res, dict):
+            res = {}
+        if 'next_operating_day' not in res:
             try:
                 from datetime import datetime
                 s_dt = datetime.strptime(start_date, '%Y-%m-%d')
@@ -975,6 +983,10 @@ class AdminDailyForecastView(APIView):
                 res['next_operating_date'] = start_date
             except Exception:
                 pass
+        capacity_metrics = CredentialRequestService.compute_daily_capacity_metrics(
+            request.user, forecast_res=res
+        )
+        res.update(capacity_metrics)
         return Response(res, status=status.HTTP_200_OK)
 
 
