@@ -187,6 +187,7 @@ class TestStaffDirectoryView:
         assert set(first_entry.keys()) == {
             'id', 'username', 'full_name', 'role',
             'assigned_window', 'assigned_window_name',
+            'assigned_window_courses',
         }
         assert 'email' not in first_entry
         assert 'contact_number' not in first_entry

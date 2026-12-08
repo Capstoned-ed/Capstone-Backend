@@ -155,12 +155,14 @@ class StaffDirectorySerializer(serializers.ModelSerializer):
     """
     full_name = serializers.SerializerMethodField()
     assigned_window_name = serializers.SerializerMethodField()
+    assigned_window_courses = serializers.SerializerMethodField()
 
     class Meta:
         model = User
         fields = [
             'id', 'username', 'full_name', 'role',
             'assigned_window', 'assigned_window_name',
+            'assigned_window_courses',
         ]
         read_only_fields = fields
 
@@ -179,6 +181,10 @@ class StaffDirectorySerializer(serializers.ModelSerializer):
     def get_assigned_window_name(self, obj):
         win = getattr(obj, 'assigned_window', None)
         return win.name if win else None
+
+    def get_assigned_window_courses(self, obj):
+        win = getattr(obj, 'assigned_window', None)
+        return list(win.assigned_courses or []) if win else []
 
 
 class UserCreateSerializer(serializers.ModelSerializer):
