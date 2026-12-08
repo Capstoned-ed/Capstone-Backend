@@ -486,6 +486,55 @@ class CredentialRequestService:
         )
 
     @staticmethod
+    def _auto_link_window_staff(credential_request):
+        """
+        If a request has no assigned_staff yet, check active STAFF users whose
+        active RegistrarWindow covers this request's course. When a single
+        active staff member matches, auto-link assigned_staff for audit clarity.
+        """
+        if getattr(credential_request, 'assigned_staff_id', None):
+            return None
+
+        req_course = str(
+            getattr(credential_request, 'course', '') or ''
+        ).strip().lower()
+        req_user = getattr(credential_request, 'user', None)
+        user_code = str(
+            getattr(req_user, 'course_code', '') or ''
+        ).strip().lower()
+        user_name = str(
+            getattr(req_user, 'course_name', '') or ''
+        ).strip().lower()
+        req_values = {v for v in (req_course, user_code, user_name) if v}
+        if not req_values:
+            return None
+
+        candidates = (
+            User.objects.select_related('assigned_window')
+            .filter(
+                role=Role.STAFF,
+                is_active=True,
+                assigned_window__isnull=False,
+                assigned_window__is_active=True,
+            )
+        )
+        matching_staff = []
+        for staff_user in candidates:
+            win_courses = {
+                str(c).strip().lower()
+                for c in (staff_user.assigned_window.assigned_courses or [])
+                if str(c).strip()
+            }
+            if win_courses & req_values:
+                matching_staff.append(staff_user)
+
+        if len(matching_staff) == 1:
+            credential_request.assigned_staff = matching_staff[0]
+            credential_request.in_process_queue = True
+            return matching_staff[0]
+        return None
+
+    @staticmethod
     @transaction.atomic
     def transition_request(
         actor, credential_request, new_status, remarks="",
@@ -600,6 +649,16 @@ class CredentialRequestService:
 
         if in_process_queue is not None:
             credential_request.in_process_queue = bool(in_process_queue)
+
+        if (
+            credential_request.assigned_staff is None
+            and canonical_status in [
+                RequestStatus.PAYMENT_VERIFIED,
+                RequestStatus.PROCESSING,
+                RequestStatus.READY_FOR_RELEASE,
+            ]
+        ):
+            CredentialRequestService._auto_link_window_staff(credential_request)
 
         def _preserve_metadata_tags(existing_text, new_text):
             import re
