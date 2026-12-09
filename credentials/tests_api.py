@@ -1031,3 +1031,84 @@ class CredentialTypeRBACAndFilteringTests(APITestCase):
         )
         self.assertEqual(res_hist.status_code, status.HTTP_200_OK)
         self.assertEqual(res_hist.data['credential_code'], 'CT_INACT')
+
+
+class StaffProcessAuditAPITests(APITestCase):
+    def setUp(self):
+        from accounts.models import RegistrarWindow
+
+        self.win_it = RegistrarWindow.objects.create(
+            name='Window IT', assigned_courses=['BSIT'], is_active=True
+        )
+        self.admin = User.objects.create_user(
+            username='aud_admin', password='pw', role=Role.ADMIN
+        )
+        self.registrar = User.objects.create_user(
+            username='aud_reg', password='pw', role=Role.REGISTRAR
+        )
+        self.staff_it = User.objects.create_user(
+            username='aud_staff_it',
+            password='pw',
+            role=Role.STAFF,
+            first_name='Elena',
+            last_name='Reyes',
+            assigned_window=self.win_it,
+        )
+        self.staff_other = User.objects.create_user(
+            username='aud_staff_other', password='pw', role=Role.STAFF
+        )
+        self.stud_it = User.objects.create_user(
+            username='aud_stud_it',
+            password='pw',
+            role=Role.STUDENT,
+            first_name='Marco',
+            last_name='Cruz',
+            course_code='BSIT',
+        )
+        self.stud_ba = User.objects.create_user(
+            username='aud_stud_ba',
+            password='pw',
+            role=Role.STUDENT,
+            course_code='BSBA',
+        )
+        self.ct = CredentialType.objects.create(
+            code='TOR_AUD',
+            name='Transcript of Records',
+            price=Decimal('120.00'),
+            processing_days=5,
+        )
+        self.req_it = CredentialRequest.objects.create(
+            user=self.stud_it,
+            credential_type=self.ct,
+            status=RequestStatus.PROCESSING,
+            course='BSIT',
+        )
+        self.req_ba = CredentialRequest.objects.create(
+            user=self.stud_ba,
+            credential_type=self.ct,
+            status=RequestStatus.PROCESSING,
+            course='BSBA',
+            assigned_staff=self.staff_other,
+        )
+        self.list_url = reverse('credentialrequest-list')
+
+    def test_admin_and_registrar_can_query_by_staff_id_and_search(self):
+        for actor in [self.admin, self.registrar]:
+            self.client.force_authenticate(user=actor)
+            res = self.client.get(
+                f"{self.list_url}?staff_id={self.staff_it.id}&search=Marco"
+            )
+            self.assertEqual(res.status_code, status.HTTP_200_OK)
+            ids = [str(r['id']) for r in res.data]
+            self.assertIn(str(self.req_it.id), ids)
+            self.assertNotIn(str(self.req_ba.id), ids)
+            self.assertEqual(res.data[0]['course_code'], 'BSIT')
+            self.assertEqual(res.data[0]['window_name'], 'Window IT')
+
+    def test_student_and_other_staff_cannot_query_another_staff_id(self):
+        for unauthorized in [self.stud_it, self.staff_other]:
+            self.client.force_authenticate(user=unauthorized)
+            res = self.client.get(
+                f"{self.list_url}?staff_id={self.staff_it.id}"
+            )
+            self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)

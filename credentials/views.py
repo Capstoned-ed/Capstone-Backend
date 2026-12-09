@@ -138,7 +138,11 @@ class CredentialRequestViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = CredentialRequest.objects.select_related(
-            'user', 'credential_type', 'assigned_staff', 'approved_by'
+            'user',
+            'credential_type',
+            'assigned_staff',
+            'assigned_staff__assigned_window',
+            'approved_by',
         ).prefetch_related(
             'payments',
             'documents',
@@ -148,6 +152,92 @@ class CredentialRequestViewSet(viewsets.ModelViewSet):
         status_param = self.request.query_params.get('status')
         if status_param:
             qs = qs.filter(status=status_param)
+
+        search_param = (self.request.query_params.get('search') or '').strip()
+        if search_param:
+            qs = qs.filter(
+                models.Q(tracking_number__icontains=search_param)
+                | models.Q(user__first_name__icontains=search_param)
+                | models.Q(user__last_name__icontains=search_param)
+                | models.Q(user__username__icontains=search_param)
+                | models.Q(credential_type__name__icontains=search_param)
+                | models.Q(course__icontains=search_param)
+            )
+
+        date_from = (self.request.query_params.get('date_from') or '').strip()
+        if date_from:
+            qs = qs.filter(updated_at__date__gte=date_from)
+        date_to = (self.request.query_params.get('date_to') or '').strip()
+        if date_to:
+            qs = qs.filter(updated_at__date__lte=date_to)
+
+        user = self.request.user
+        staff_id_param = (self.request.query_params.get('staff_id') or '').strip()
+        if staff_id_param:
+            if not user.is_authenticated or user.role not in [
+                Role.ADMIN, Role.REGISTRAR
+            ]:
+                if not user.is_authenticated or str(staff_id_param) != str(user.id):
+                    raise PermissionDenied(
+                        "You do not have permission to inspect another staff "
+                        "member's handled requests."
+                    )
+            else:
+                target_member = (
+                    User.objects.select_related('assigned_window')
+                    .filter(pk=int(staff_id_param), is_active=True)
+                    .first()
+                    if staff_id_param.isdigit()
+                    else None
+                )
+                if not target_member or target_member.role not in [
+                    Role.STAFF, Role.REGISTRAR
+                ]:
+                    return qs.none()
+
+                member_q = models.Q(assigned_staff=target_member) | models.Q(
+                    remarks__icontains=f"Assigned to: {target_member.username}"
+                )
+                member_full = (
+                    f"{getattr(target_member, 'first_name', '')} "
+                    f"{getattr(target_member, 'last_name', '')}"
+                ).strip()
+                if member_full:
+                    member_q |= models.Q(
+                        remarks__icontains=f"Assigned to: {member_full}"
+                    )
+                if target_member.role == Role.REGISTRAR:
+                    member_q |= models.Q(approved_by=target_member)
+                elif (
+                    target_member.role == Role.STAFF
+                    and getattr(target_member, 'assigned_window', None) is not None
+                    and getattr(target_member.assigned_window, 'is_active', True)
+                ):
+                    win_courses = [
+                        str(c).strip()
+                        for c in (
+                            target_member.assigned_window.assigned_courses or []
+                        )
+                        if str(c).strip()
+                    ]
+                    if win_courses:
+                        course_q = models.Q()
+                        for c in win_courses:
+                            course_q |= (
+                                models.Q(course__iexact=c)
+                                | models.Q(user__course_code__iexact=c)
+                                | models.Q(user__course_name__iexact=c)
+                            )
+                        verified_statuses = [
+                            RequestStatus.PAYMENT_VERIFIED,
+                            RequestStatus.PROCESSING,
+                            RequestStatus.READY_FOR_RELEASE,
+                            RequestStatus.RELEASED,
+                        ]
+                        member_q |= (
+                            models.Q(status__in=verified_statuses) & course_q
+                        )
+                qs = qs.filter(member_q)
 
         assigned_param = (
             self.request.query_params.get('assigned_to') or

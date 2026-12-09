@@ -331,7 +331,10 @@ class CredentialRequestSerializer(serializers.ModelSerializer):
     student_email = serializers.SerializerMethodField()
     credential_name = serializers.SerializerMethodField()
     credential_code = serializers.SerializerMethodField()
+    course_code = serializers.SerializerMethodField()
     assigned_staff = serializers.SerializerMethodField()
+    assigned_staff_name = serializers.SerializerMethodField()
+    window_name = serializers.SerializerMethodField()
     assigned_to = serializers.SerializerMethodField()
     in_process_queue = serializers.BooleanField(read_only=True)
     clearance_id = serializers.SerializerMethodField()
@@ -360,7 +363,8 @@ class CredentialRequestSerializer(serializers.ModelSerializer):
             'documents', 'payments', 'custom_doc_code', 'date_of_graduation', 'copies',
             'document_items', 'total_amount',
             'student_name', 'student_id', 'student_email',
-            'credential_name', 'credential_code', 'assigned_staff',
+            'credential_name', 'credential_code', 'course_code',
+            'assigned_staff', 'assigned_staff_name', 'window_name',
             'assigned_to', 'in_process_queue',
             'clearance_id', 'clearance_status', 'clearance_preview',
             'clearance_file_name', 'clearance_is_pdf',
@@ -375,7 +379,8 @@ class CredentialRequestSerializer(serializers.ModelSerializer):
             'user', 'status', 'tracking_number', 'created_at', 'updated_at',
             'documents', 'payments', 'student_name', 'student_id',
             'student_email', 'credential_name', 'credential_code',
-            'assigned_staff', 'assigned_to', 'in_process_queue',
+            'course_code', 'assigned_staff', 'assigned_staff_name',
+            'window_name', 'assigned_to', 'in_process_queue',
             'clearance_id', 'clearance_status', 'clearance_preview',
             'clearance_file_name', 'clearance_is_pdf',
             'approved_by', 'approved_by_name', 'approved_at',
@@ -469,6 +474,40 @@ class CredentialRequestSerializer(serializers.ModelSerializer):
         )
         if staff and hasattr(staff, 'id'):
             return staff.id
+        return None
+
+    def get_course_code(self, obj):
+        if isinstance(obj, dict):
+            return obj.get('course', '') or ''
+        course = getattr(obj, 'course', '') or ''
+        if course:
+            return course
+        user = getattr(obj, 'user', None)
+        return getattr(user, 'course_code', '') or ''
+
+    def get_assigned_staff_name(self, obj):
+        return self.get_assigned_staff(obj) or None
+
+    def get_window_name(self, obj):
+        staff = (
+            obj.get('assigned_staff')
+            if isinstance(obj, dict)
+            else getattr(obj, 'assigned_staff', None)
+        )
+        win = getattr(staff, 'assigned_window', None) if staff else None
+        if win:
+            return win.name
+        course = str(self.get_course_code(obj) or '').strip().lower()
+        if course:
+            from accounts.models import RegistrarWindow
+            for w in RegistrarWindow.objects.filter(is_active=True):
+                win_courses = {
+                    str(c).strip().lower()
+                    for c in (w.assigned_courses or [])
+                    if str(c).strip()
+                }
+                if course in win_courses:
+                    return w.name
         return None
 
     def _get_clearance(self, obj):
